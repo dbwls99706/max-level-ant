@@ -39,8 +39,8 @@ COPY --from=builder /install /usr/local
 # 애플리케이션 코드 복사
 COPY --chown=appuser:appuser . .
 
-# 로그 디렉토리 생성
-RUN mkdir -p logs && chown appuser:appuser logs
+# 기본 SQLite 파일과 로그를 비루트 사용자로 생성할 수 있게 한다.
+RUN mkdir -p logs && chown appuser:appuser /app logs
 
 # 비루트 사용자로 전환
 USER appuser
