@@ -111,6 +111,7 @@ rate_limiter = RateLimiter(
 # 예전에는 [A-Za-z0-9_-]+ 로 제한했는데, 이는 문서에 없는 가정이라
 # 카카오가 표현을 바꾸면 멀쩡한 유저가 통째로 차단된다.
 KAKAO_USER_KEY_MAX_LENGTH = 70
+GROUP_KEY_MAX_LENGTH = 200  # chatroom_members.group_key 저장 한도
 
 
 # ===========================================
@@ -362,6 +363,10 @@ async def health_check():
 # ===========================================
 # 카카오 스킬 엔드포인트
 # ===========================================
+def _json_object(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
 @app.post("/skill")
 async def kakao_skill(request: Request):
     """
@@ -384,21 +389,17 @@ async def kakao_skill(request: Request):
     deadline = budget.Deadline(SkillConfig.RESPONSE_BUDGET)
 
     try:
-        # 요청 파싱
-        body = await request.json()
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return KakaoResponse.simple_text("요청 형식을 확인할 수 없습니다.")
 
         # 유저 정보 추출
-        user_request = body.get("userRequest", {})
-        user_info = user_request.get("user", {})
+        user_request = _json_object(body.get("userRequest"))
+        user_info = _json_object(user_request.get("user"))
         kakao_id = user_info.get("id", "")
-        utterance = user_request.get("utterance", "")
-
-        # 닉네임 추출 (카카오 OpenBuilder에서 제공)
-        nickname = user_info.get("properties", {}).get("nickname", "")
-
-        # 그룹 챗봇: 채팅방 식별키 추출
-        chat_info = user_request.get("chat", {})
-        group_key = chat_info.get("properties", {}).get("botGroupKey", "")
 
         # 유저 ID 검증.
         # botUserKey는 opaque identifier이므로 '무엇으로 이루어졌는지'는 보지 않고,
@@ -421,19 +422,38 @@ async def kakao_skill(request: Request):
         ):
             return KakaoResponse.simple_text("유저 정보를 확인할 수 없습니다.")
 
+        # utterance 입력 검증 및 정제
+        # 웰컴 요청은 발화가 없으므로 null도 빈 발화로 처리한다.
+        utterance = user_request.get("utterance")
+        if utterance is not None and not isinstance(utterance, str):
+            return KakaoResponse.simple_text("메시지 형식을 확인할 수 없습니다.")
+        utterance = "" if utterance is None else utterance.strip()
+        if len(utterance) > 500:  # 최대 길이 제한
+            utterance = utterance[:500]
+        # Null 바이트 및 제어 문자 제거
+        utterance = "".join(c for c in utterance if c.isprintable() or c in "\n\t")
+
+        # 프로필과 채팅방 정보는 선택 항목이다.
+        nickname = _json_object(user_info.get("properties")).get("nickname")
+        if not isinstance(nickname, str):
+            nickname = None
+
+        chat_info = _json_object(user_request.get("chat"))
+        group_key = _json_object(chat_info.get("properties")).get("botGroupKey")
+        if (
+            not isinstance(group_key, str)
+            or not group_key.strip()
+            or len(group_key) > GROUP_KEY_MAX_LENGTH
+            or "\x00" in group_key
+        ):
+            group_key = ""
+
         # 디버그: 카카오에서 받은 유저 정보 로그 (민감 정보 마스킹)
         masked_id = f"{kakao_id[:4]}****" if len(kakao_id) > 4 else "****"
         request_id = getattr(request.state, "request_id", "unknown")
         logger.debug(
             f"[{request_id}] 카카오 유저: id={masked_id}, has_nickname={bool(nickname)}"
         )
-
-        # utterance 입력 검증 및 정제
-        utterance = utterance.strip()
-        if len(utterance) > 500:  # 최대 길이 제한
-            utterance = utterance[:500]
-        # Null 바이트 및 제어 문자 제거
-        utterance = "".join(c for c in utterance if c.isprintable() or c in "\n\t")
 
         # Rate limiting 체크
         if not rate_limiter.is_allowed(kakao_id):

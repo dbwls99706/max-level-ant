@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from database import Base  # noqa: E402
 import models  # noqa: F401,E402  (Base.metadata에 모든 테이블 등록)
-from settings import DATABASE_URL  # noqa: E402
+from settings import DATABASE_URL, normalize_database_url  # noqa: E402
 
 config = context.config
 
@@ -43,7 +43,7 @@ def _database_url() -> str:
     (-x는 테스트에서 임시 DB를 지정할 때 쓴다)
     """
     override = context.get_x_argument(as_dictionary=True).get("db_url")
-    return override or DATABASE_URL
+    return normalize_database_url(override) if override else DATABASE_URL
 
 
 def run_migrations_offline() -> None:

@@ -24,15 +24,16 @@ logger = logging.getLogger(__name__)
 # ===========================================
 # 데이터베이스 설정
 # ===========================================
-DATABASE_URL = os.getenv(
-    "DATABASE_URL",
-    "sqlite:///./stock_king.db",  # 로컬 개발용 SQLite
-)
+def normalize_database_url(url: str) -> str:
+    """드라이버를 생략한 PostgreSQL URL에는 설치된 psycopg2를 사용한다."""
+    if url.startswith(("postgres://", "postgresql://")):
+        return "postgresql+psycopg2://" + url.split("://", 1)[1]
+    return url
 
-# Railway PostgreSQL은 postgres:// 로 시작하는데,
-# SQLAlchemy는 postgresql:// 필요
-if DATABASE_URL.startswith("postgres://"):
-    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+
+DATABASE_URL = normalize_database_url(
+    os.getenv("DATABASE_URL", "sqlite:///./stock_king.db")
+)
 
 
 # ===========================================

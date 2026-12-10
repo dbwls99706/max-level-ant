@@ -23,6 +23,8 @@ from pathlib import Path
 import pytest
 from sqlalchemy import create_engine, inspect, text
 
+from settings import normalize_database_url
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 VERSIONS_DIR = PROJECT_ROOT / "migrations" / "versions"
 BASELINE = VERSIONS_DIR / "0001_baseline_baseline_schema.py"
@@ -224,7 +226,7 @@ class TestPostgresUpgrade:
     @pytest.fixture
     def clean_pg(self):
         """스키마를 비운 상태에서 시작한다"""
-        engine = create_engine(TEST_DATABASE_URL)
+        engine = create_engine(normalize_database_url(TEST_DATABASE_URL))
         with engine.connect() as conn:
             conn.execute(text("DROP SCHEMA public CASCADE"))
             conn.execute(text("CREATE SCHEMA public"))

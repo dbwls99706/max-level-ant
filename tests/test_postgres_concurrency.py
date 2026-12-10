@@ -25,6 +25,7 @@ from sqlalchemy.orm import sessionmaker
 
 from game_config import GameConfig
 from models import Base, Holding, User
+from settings import normalize_database_url
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL", "")
 
@@ -39,7 +40,9 @@ pytestmark = [
 
 @pytest.fixture(scope="module")
 def pg_engine():
-    engine = create_engine(TEST_DATABASE_URL, pool_size=10, max_overflow=10)
+    engine = create_engine(
+        normalize_database_url(TEST_DATABASE_URL), pool_size=10, max_overflow=10
+    )
     Base.metadata.create_all(bind=engine)
     yield engine
     engine.dispose()

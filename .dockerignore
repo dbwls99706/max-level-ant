@@ -19,6 +19,9 @@ tests/
 htmlcov/
 
 # 환경
+.venv/
+venv/
+env/
 .env
 .env.*
 !.env.example
