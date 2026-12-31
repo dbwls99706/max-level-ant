@@ -249,12 +249,16 @@ class CommandHandler(
                     "messageText": "/보물상자",
                 },
                 {
-                    "label": "📈 급등주 정찰",
+                    "label": "오늘의 던전",
                     "action": "message",
-                    "messageText": "/급등",
+                    "messageText": "/던전",
                 },
             ]
-            return KakaoResponse.text_with_buttons(welcome_msg, buttons)
+            # 새 유저의 세 활동 모두 노출한다. 기본 가로 배치는 두 버튼만
+            # 남기므로 던전 진입도 잘린다. 채널과 그룹에서 지원하는 세로 3개.
+            return KakaoResponse.text_with_buttons(
+                welcome_msg, buttons, force_vertical=True
+            )
         else:
             # 세로 버튼 3개 한도 - 나머지 기능은 /도움말에서 안내한다
             buttons = [

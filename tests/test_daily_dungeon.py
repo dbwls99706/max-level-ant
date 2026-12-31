@@ -323,9 +323,28 @@ def test_actual_skill_entrypoint_buttons_images_fallback_and_group_identity(
 
     try:
         assert "먼저" in post("/던전")["textCard"]["description"]
-        post("/시작")
+        welcome = post("/시작")["textCard"]
+        starter = {b["messageText"]: b["label"] for b in welcome["buttons"]}
+        assert len(starter) == 3
+        assert welcome["buttonLayout"] == "vertical"
+        assert starter == {
+            "/출석": "출석 +30만",
+            "/보물상자": "보물상자",
+            "/던전": "오늘의 던전",
+        }
         post("/시작", "other-dungeon-user")
-        card = post("/던전")["textCard"]
+        returned = post("/시작")["textCard"]
+        assert {b["messageText"] for b in returned["buttons"]} == {
+            "/출석",
+            "/포트폴리오",
+        }
+        assert returned["buttonLayout"] == "horizontal"
+        dungeon_action = next(
+            button["messageText"]
+            for button in welcome["buttons"]
+            if button["label"] == "오늘의 던전"
+        )
+        card = post(dungeon_action)["textCard"]
         assert "1/2" in card["title"]
         harbor = next(
             b["messageText"] for b in card["buttons"] if "harbor" in b["messageText"]
