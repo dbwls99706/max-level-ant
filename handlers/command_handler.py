@@ -16,6 +16,7 @@ from messages import Messages
 from .base_handler import BaseHandlerMixin
 from .trading_handler import TradingHandlerMixin
 from .game_handler import GameHandlerMixin
+from .dungeon_handler import DungeonHandlerMixin
 from .market_handler import MarketHandlerMixin
 from .social_handler import SocialHandlerMixin
 
@@ -29,6 +30,7 @@ CommandRoute = Dict[str, str]
 class CommandHandler(
     TradingHandlerMixin,
     GameHandlerMixin,
+    DungeonHandlerMixin,
     MarketHandlerMixin,
     SocialHandlerMixin,
     BaseHandlerMixin,
@@ -111,6 +113,8 @@ class CommandHandler(
         "/ㄱㅎ": "handle_enhance",
         "/능력": "handle_enhance",
         "/강화": "handle_enhance",
+        "/던전": "handle_dungeon",
+        "/비밀도감": "handle_secret_collection",
         "/도감": "handle_collection",
         "/ㄷㄱ": "handle_collection",
         # 소셜/경쟁
@@ -400,7 +404,7 @@ class CommandHandler(
         buttons = [
             {"label": "보물상자", "action": "message", "messageText": "/보물상자"},
             {"label": "각성", "action": "message", "messageText": "/각성"},
-            {"label": "배틀", "action": "message", "messageText": "/배틀"},
+            {"label": "오늘의 던전", "action": "message", "messageText": "/던전"},
         ]
         return KakaoResponse.text_with_buttons(Messages.HELP_PLAY, buttons)
 

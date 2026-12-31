@@ -546,7 +546,7 @@ class TestRankRefreshLoop:
     class _Stop(BaseException):
         """루프를 한 바퀴만 돌리기 위한 탈출 신호 (except Exception에 안 걸린다)"""
 
-    def _run_one_tick(self, market_open, refresher):
+    def _run_one_tick(self, market_open, refresher, *, demand=True, warm=False):
         import main
 
         async def stop_sleep(_):
@@ -554,11 +554,14 @@ class TestRankRefreshLoop:
 
         with (
             patch.object(main, "is_market_open", return_value=market_open),
+            patch.object(
+                main.KISAPIClient, "has_recent_rank_demand", return_value=demand
+            ),
             patch.object(main.StockService, "refresh_rankings", refresher),
             patch("main.asyncio.sleep", stop_sleep),
         ):
             with pytest.raises(self._Stop):
-                asyncio.run(main._rank_refresh_loop())
+                asyncio.run(main._rank_refresh_loop(warm_on_start=warm))
 
     def test_skips_when_market_closed(self):
         """장이 닫히면 순위가 변하지 않는다. 부를 이유가 없다"""
@@ -569,6 +572,18 @@ class TestRankRefreshLoop:
     def test_refreshes_when_market_open(self):
         refresher = MagicMock(return_value=2)
         self._run_one_tick(market_open=True, refresher=refresher)
+        refresher.assert_called_once()
+
+    def test_skips_open_market_without_recent_demand(self):
+        refresher = MagicMock(return_value=2)
+        self._run_one_tick(market_open=True, refresher=refresher, demand=False)
+        refresher.assert_not_called()
+
+    def test_startup_warms_once_even_if_market_closed(self):
+        refresher = MagicMock(return_value=2)
+        self._run_one_tick(
+            market_open=False, refresher=refresher, demand=False, warm=True
+        )
         refresher.assert_called_once()
 
     def test_survives_refresh_exception(self):

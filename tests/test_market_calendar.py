@@ -128,46 +128,87 @@ class TestHolidayData:
 
 
 class Test2027Calendar:
-    @pytest.mark.parametrize("month,day", [
-        (1,1), (2,6), (2,7), (2,8), (2,9), (3,1), (5,1), (5,3),
-        (5,5), (5,13), (6,6), (7,17), (7,19), (8,15), (8,16),
-        (9,14), (9,15), (9,16), (10,3), (10,4), (10,9), (10,11),
-        (12,25), (12,27), (12,31),
-    ])
+    @pytest.mark.parametrize(
+        "month,day",
+        [
+            (1, 1),
+            (2, 6),
+            (2, 7),
+            (2, 8),
+            (2, 9),
+            (3, 1),
+            (5, 1),
+            (5, 3),
+            (5, 5),
+            (5, 13),
+            (6, 6),
+            (7, 17),
+            (7, 19),
+            (8, 15),
+            (8, 16),
+            (9, 14),
+            (9, 15),
+            (9, 16),
+            (10, 3),
+            (10, 4),
+            (10, 9),
+            (10, 11),
+            (12, 25),
+            (12, 27),
+            (12, 31),
+        ],
+    )
     def test_public_and_year_end_closures(self, month, day):
         d = date(2027, month, day)
         assert is_holiday(d)
         assert not is_trading_day(d)
         assert (d in KRX_ONLY_CLOSURES) == (month == 12 and day == 31)
 
-    @pytest.mark.parametrize("month,day", [
-        (1,4), (1,5), (2,5), (2,10), (5,4), (5,14), (7,16),
-        (7,20), (9,13), (9,17), (12,28), (12,30),
-    ])
+    @pytest.mark.parametrize(
+        "month,day",
+        [
+            (1, 4),
+            (1, 5),
+            (2, 5),
+            (2, 10),
+            (5, 4),
+            (5, 14),
+            (7, 16),
+            (7, 20),
+            (9, 13),
+            (9, 17),
+            (12, 28),
+            (12, 30),
+        ],
+    )
     def test_adjacent_regular_days(self, month, day):
         assert is_trading_day(date(2027, month, day))
 
-    @pytest.mark.parametrize("local_time,expected,message", [
-        ("2026-12-31T10:00", "CLOSED", "공휴일"),
-        ("2027-01-01T09:00", "CLOSED", "공휴일"),
-        ("2027-01-01T16:00", "CLOSED", "공휴일"),
-        ("2027-01-04T08:30", "CLOSED", "정규장 10:00"),
-        ("2027-01-04T09:00", "CLOSED", "정규장 10:00"),
-        ("2027-01-04T09:29", "CLOSED", "정규장 10:00"),
-        ("2027-01-04T09:30", "PRE_MARKET", "09:30~10:00"),
-        ("2027-01-04T09:59", "PRE_MARKET", "09:30~10:00"),
-        ("2027-01-04T10:00", "REGULAR", "10:00~15:30"),
-        ("2027-01-04T15:29", "REGULAR", "10:00~15:30"),
-        ("2027-01-04T15:30", "CLOSED", "장 마감"),
-        ("2027-01-04T15:39", "CLOSED", "장 마감"),
-        ("2027-01-04T15:40", "AFTER_HOURS", "15:40~18:00"),
-        ("2027-01-04T18:00", "CLOSED", "장 마감"),
-        ("2027-01-05T08:30", "PRE_MARKET", "08:30~09:00"),
-        ("2027-01-05T09:00", "REGULAR", "09:00~15:30"),
-    ])
+    @pytest.mark.parametrize(
+        "local_time,expected,message",
+        [
+            ("2026-12-31T10:00", "CLOSED", "공휴일"),
+            ("2027-01-01T09:00", "CLOSED", "공휴일"),
+            ("2027-01-01T16:00", "CLOSED", "공휴일"),
+            ("2027-01-04T08:30", "CLOSED", "정규장 10:00"),
+            ("2027-01-04T09:00", "CLOSED", "정규장 10:00"),
+            ("2027-01-04T09:29", "CLOSED", "정규장 10:00"),
+            ("2027-01-04T09:30", "PRE_MARKET", "09:30~10:00"),
+            ("2027-01-04T09:59", "PRE_MARKET", "09:30~10:00"),
+            ("2027-01-04T10:00", "REGULAR", "10:00~15:30"),
+            ("2027-01-04T15:29", "REGULAR", "10:00~15:30"),
+            ("2027-01-04T15:30", "CLOSED", "장 마감"),
+            ("2027-01-04T15:39", "CLOSED", "장 마감"),
+            ("2027-01-04T15:40", "AFTER_HOURS", "15:40~18:00"),
+            ("2027-01-04T18:00", "CLOSED", "장 마감"),
+            ("2027-01-05T08:30", "PRE_MARKET", "08:30~09:00"),
+            ("2027-01-05T09:00", "REGULAR", "09:00~15:30"),
+        ],
+    )
     def test_session_boundaries(self, monkeypatch, local_time, expected, message):
         from datetime import datetime
         import market_calendar as m
+
         local = m.KST.localize(datetime.fromisoformat(local_time))
         monkeypatch.setattr(m, "now_kst", lambda: local)
         assert m.get_market_status() == expected

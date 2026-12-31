@@ -4,7 +4,10 @@
 - 시장 현황, 뉴스, 검색
 """
 
+from datetime import datetime
 from typing import Dict
+
+from market_calendar import KST
 
 from services import StockService, NewsService
 from utils import KakaoResponse
@@ -14,6 +17,21 @@ from .base_handler import BaseHandlerMixin
 
 class MarketHandlerMixin(BaseHandlerMixin):
     """시장 관련 핸들러 믹스인"""
+
+    @staticmethod
+    def _rank_received_label(stocks) -> str:
+        # fallback 캐시에도 최초 응답에 붙인 시각이 남는다. "오늘의"나
+        # "실시간" 대신 마지막 조회 시각만 표시해 데이터 최신성을 과장하지 않는다.
+        raw = stocks[0].get("_rank_received_at") if stocks else None
+        if not isinstance(raw, str):
+            return ""
+        try:
+            received = datetime.fromisoformat(raw)
+            if received.tzinfo is None:
+                return ""
+            return f"마지막 조회 {received.astimezone(KST):%m.%d %H:%M} KST\n"
+        except ValueError:
+            return ""
 
     def handle_search(self) -> Dict:
         """종목 검색"""
@@ -111,7 +129,7 @@ class MarketHandlerMixin(BaseHandlerMixin):
                 ],
             )
 
-        msg = "🔥 인기종목 TOP 5 (거래대금순)\n"
+        msg = "🔥 인기종목 TOP 5 (거래대금순)\n" + self._rank_received_label(stocks)
         for i, s in enumerate(stocks, 1):
             change = s.get("change", 0)
             price = s.get("price", 0)
@@ -156,7 +174,7 @@ class MarketHandlerMixin(BaseHandlerMixin):
                 ],
             )
 
-        msg = "📊 거래량 TOP 5\n"
+        msg = "📊 거래량 TOP 5\n" + self._rank_received_label(stocks)
         for i, s in enumerate(stocks, 1):
             change = s.get("change", 0)
             price = s.get("price", 0)
@@ -197,7 +215,7 @@ class MarketHandlerMixin(BaseHandlerMixin):
                 ],
             )
 
-        msg = "🚀 오늘의 급등주 TOP 5\n"
+        msg = "🚀 급등주 TOP 5\n" + self._rank_received_label(stocks)
         for i, s in enumerate(stocks, 1):
             name = s.get("name", "???")
             change = s.get("change", 0)
@@ -239,7 +257,7 @@ class MarketHandlerMixin(BaseHandlerMixin):
                 ],
             )
 
-        msg = "📉 오늘의 급락주 TOP 5 (저점매수 기회?)\n"
+        msg = "📉 급락주 TOP 5\n" + self._rank_received_label(stocks)
         for i, s in enumerate(stocks, 1):
             name = s.get("name", "???")
             change = s.get("change", 0)
@@ -281,7 +299,7 @@ class MarketHandlerMixin(BaseHandlerMixin):
                 ],
             )
 
-        msg = "📊 오늘의 ETF 급등 TOP 5\n"
+        msg = "📊 ETF 급등 TOP 5\n" + self._rank_received_label(stocks)
         for i, s in enumerate(stocks, 1):
             name = s.get("name", "???")
             change = s.get("change", 0)
@@ -323,7 +341,7 @@ class MarketHandlerMixin(BaseHandlerMixin):
                 ],
             )
 
-        msg = "📊 오늘의 ETF 급락 TOP 5\n"
+        msg = "📊 ETF 급락 TOP 5\n" + self._rank_received_label(stocks)
         for i, s in enumerate(stocks, 1):
             name = s.get("name", "???")
             change = s.get("change", 0)

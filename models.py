@@ -13,6 +13,7 @@ from sqlalchemy import (
     Date,
     ForeignKey,
     UniqueConstraint,
+    CheckConstraint,
     Index,
     Text,
 )
@@ -475,3 +476,31 @@ class ClassCollection(Base):
             f"<ClassCollection(user={self.kakao_id}, "
             f"{self.job}/{self.rarity}/g{self.growth})>"
         )
+
+
+class DungeonVisit(Base):
+    """가상 시장 던전의 KST 일일 기록 (실제 주식/골드와 분리).
+
+    하루 한 행. 완료한 행 자체가 외형 해금 진행도이므로 별도 보상 지급이나
+    현금 수정이 없어 재전송되어도 중복 보상이 생길 수 없다.
+    """
+
+    __tablename__ = "dungeon_visits"
+
+    kakao_id = Column(
+        String(100), ForeignKey("users.kakao_id", ondelete="CASCADE"), primary_key=True
+    )
+    visit_date = Column(Date, primary_key=True)
+    nonce = Column(String(32), nullable=False)
+    path = Column(String(16), nullable=True)
+    relic = Column(String(16), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "path IS NULL OR path IN ('veil', 'harbor')", name="ck_dungeon_path"
+        ),
+        CheckConstraint(
+            "relic IS NULL OR (path IS NOT NULL AND ((path = 'veil' AND relic IN ('ghost', 'volatility')) OR (path = 'harbor' AND relic IN ('liquidity', 'index'))))",
+            name="ck_dungeon_relic_path",
+        ),
+    )

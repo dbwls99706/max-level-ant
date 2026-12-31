@@ -158,57 +158,68 @@ async def lifespan(app: FastAPI):
         if cleanup_db:
             cleanup_db.close()
 
-    # KIS API 토큰 미리 발급 (타임아웃 방지)
-    token = KISAPIClient.get_access_token()
-    if token:
-        logger.info("KIS API 토큰 준비 완료!")
-    else:
-        logger.warning("KIS API 토큰 발급 실패 - 환경변수 확인 필요")
-
     # 개발 모드 알림
     if SecurityConfig.DEV_MODE:
         logger.warning("개발 모드 활성화됨 - CORS 제한 해제")
 
-    # 순위 배경 갱신 시작.
-    # 기동 직후 한 번 채워 둬야 첫 유저가 느린 호출을 안 문다.
+    # DB와 게임 상태 초기화까지만 readiness의 필수 조건이다. KIS 토큰
+    # 발급/순위 API는 느려도 첫 웰컴·도움말·게임 명령을 막아선 안 된다.
+    # rank API는 필요하면 자체적으로 토큰을 복구/발급하므로 별도 발급도 없다.
+    stop_refresh = threading.Event()
     refresh_task = None
     if KISConfig.REFRESH_INTERVAL > 0 and KISConfig.is_configured():
-        await run_in_threadpool(StockService.refresh_rankings)
-        refresh_task = asyncio.create_task(_rank_refresh_loop())
-        logger.info(f"순위 배경 갱신 시작 ({KISConfig.REFRESH_INTERVAL:.0f}초 주기)")
+        KISAPIClient.clear_rank_demand()
+        refresh_task = asyncio.create_task(
+            _rank_refresh_loop(stop_refresh, warm_on_start=True)
+        )
+        logger.info(f"순위 비동기 갱신 시작 ({KISConfig.REFRESH_INTERVAL:.0f}초 주기)")
 
-    yield
-
-    # 종료 시
-    if refresh_task:
-        refresh_task.cancel()
-        try:
-            await refresh_task
-        except asyncio.CancelledError:
-            pass
-    logger.info("만렙개미 봇 서버 종료!")
+    try:
+        yield
+    finally:
+        # 취소된 await가 동기 HTTP 스레드까지 중단시키지는 못한다.
+        # stop 신호로 현재 호출 이후 추가 호출을 막고, 서비스 쪽 single-flight
+        # 락으로 아직 끝나지 않은 갱신과 새 갱신이 겹치지 않게 한다.
+        stop_refresh.set()
+        if refresh_task:
+            refresh_task.cancel()
+            try:
+                await refresh_task
+            except asyncio.CancelledError:
+                pass
+        logger.info("만렙개미 봇 서버 종료!")
 
 
 # ===========================================
 # 순위 배경 갱신
 # ===========================================
-async def _rank_refresh_loop() -> None:
-    """급등/급락/거래량/거래대금 순위를 배경에서 주기적으로 채운다.
+async def _rank_refresh_loop(
+    stop: Optional[threading.Event] = None, *, warm_on_start: bool = False
+) -> None:
+    """요청을 막지 않고 최근 순위 이용자에 필요한 만큼만 갱신한다.
 
-    요청 경로에서 KIS를 부르면 카카오 5초 SLA 때문에 3.5초 예산에 묶인다.
-    KIS 순위 API가 3초 가까이 걸리는 시간대에는 그 안에 못 들어와 통째로
-    실패했다. 배경 작업에는 SLA가 없으므로 넉넉히 기다려 받아둘 수 있고,
-    유저 요청은 메모리만 읽는다.
-
-    - DB·HTTP는 이벤트 루프 밖(스레드풀)에서 돈다
-    - 실패해도 루프를 멈추지 않는다. 멈추면 그 뒤로 영영 낡은 값만 남는다
-    - 장이 닫혀 있으면 순위가 변하지 않으므로 건너뛴다 (KIS 호출 절약)
+    첫 캐시 채움은 장시간 외부 호출이 가능하므로 반드시 yield 이후의
+    비동기 태스크에서 수행한다. 장 마감 후에도 마지막 거래일 순위를
+    조회할 수 있도록 기동당 한 번만 이 경로로 채운다. 이후에는 정규장
+    중 최근 순위 요청이 있었을 때만 갱신한다. 무료 서버를 계속 깨워두는
+    주기적인 KIS 요청은 하지 않는다.
     """
     interval = KISConfig.REFRESH_INTERVAL
-    while True:
+    if interval <= 0:
+        return
+    stop = stop if stop is not None else threading.Event()
+    initial_warm = warm_on_start
+    while not stop.is_set():
+        should_refresh = False
+        market_open = False
         try:
-            if is_market_open():
-                count = await run_in_threadpool(StockService.refresh_rankings)
+            market_open = is_market_open()
+            should_refresh = initial_warm or (
+                market_open and KISAPIClient.has_recent_rank_demand()
+            )
+            initial_warm = False
+            if should_refresh:
+                count = await run_in_threadpool(StockService.refresh_rankings, stop)
                 if count:
                     logger.debug(f"순위 배경 갱신 {count}건")
                 else:
@@ -217,7 +228,11 @@ async def _rank_refresh_loop() -> None:
             raise
         except Exception as e:  # noqa: BLE001 - 루프는 어떤 이유로도 죽지 않는다
             logger.warning(f"순위 배경 갱신 중 예외: {e}")
-        await asyncio.sleep(interval)
+        # 수요가 없다가 새 순위 요청이 들어오면 45초를 기다리지 않도록
+        # 메모리 상태만 짧게 확인한다. DB/HTTP 헬스체크나 keepalive는 없다.
+        await asyncio.sleep(
+            interval if should_refresh or not market_open else min(interval, 2.0)
+        )
 
 
 # ===========================================

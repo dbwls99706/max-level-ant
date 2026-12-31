@@ -133,6 +133,23 @@ class CollectionService:
             db.query(ClassCollection).filter(ClassCollection.kakao_id == kakao_id).all()
         )
 
+    @staticmethod
+    def _valid_entries(entries) -> set:
+        """현재 도감 좌표에 해당하는 기록만 표시한다."""
+        return {
+            (e.job, e.rarity, e.growth)
+            for e in entries
+            if e.job in CLASS_ART
+            and e.rarity in RARITY_ART
+            and e.growth in ec.GROWTH_STAGES
+        }
+
+    @staticmethod
+    def _art_rank(entry: tuple) -> tuple:
+        """실제로 소장한 조합 중 가장 높은 종, 성장 순으로 고른다."""
+        job, rarity, growth = entry
+        return (_RARITY_KEYS.index(rarity), growth, job)
+
     @classmethod
     def get_summary(cls, db: Session, kakao_id: str) -> Dict:
         """도감 진행도.
@@ -140,7 +157,7 @@ class CollectionService:
         전체 칸 수는 데이터에서 센다. 상수로 박아두면 직군을 추가했을 때
         "601칸 중 600칸"처럼 영영 100%가 안 되는 도감이 된다.
         """
-        entries = cls.get_entries(db, kakao_id)
+        entries = cls._valid_entries(cls.get_entries(db, kakao_id))
         total = len(CLASS_ART) * len(RARITY_ART) * len(ec.GROWTH_STAGES)
 
         by_family: Dict[str, Dict[str, int]] = {
@@ -149,20 +166,29 @@ class CollectionService:
                 "total": len(ec.classes_of(key))
                 * len(RARITY_ART)
                 * len(ec.GROWTH_STAGES),
+                "jobs_owned": 0,
+                "jobs_total": len(ec.classes_of(key)),
+                "art_stem": None,
             }
             for key in FAMILIES
         }
         by_rarity: Dict[str, int] = {r: 0 for r in RARITY_ART}
         jobs_seen = set()
+        best_by_family = {}
 
-        for e in entries:
-            if e.job not in CLASS_ART:
-                continue  # 직군이 삭제된 옛 기록은 집계에서 제외한다
-            family = CLASS_ART[e.job][0]
+        for job, rarity, growth in entries:
+            family = CLASS_ART[job][0]
             by_family[family]["owned"] += 1
-            if e.rarity in by_rarity:
-                by_rarity[e.rarity] += 1
-            jobs_seen.add(e.job)
+            by_rarity[rarity] += 1
+            if job not in jobs_seen:
+                by_family[family]["jobs_owned"] += 1
+                jobs_seen.add(job)
+            candidate = (job, rarity, growth)
+            previous = best_by_family.get(family)
+            if previous is None or cls._art_rank(candidate) > cls._art_rank(previous):
+                best_by_family[family] = candidate
+        for family, (job, rarity, growth) in best_by_family.items():
+            by_family[family]["art_stem"] = ec.art_stem(job, rarity, growth)
 
         owned = sum(f["owned"] for f in by_family.values())
         return {
@@ -178,28 +204,39 @@ class CollectionService:
     @classmethod
     def get_family_detail(cls, db: Session, kakao_id: str, family: str) -> Dict:
         """계열 하나의 직군별 수집 현황"""
-        owned = {
-            (e.job, e.rarity, e.growth)
-            for e in cls.get_entries(db, kakao_id)
-            if e.job in CLASS_ART
-        }
+        owned = cls._valid_entries(cls.get_entries(db, kakao_id))
+        by_job = {}
+        for entry in owned:
+            by_job.setdefault(entry[0], []).append(entry)
         per_job = len(RARITY_ART) * len(ec.GROWTH_STAGES)
 
         jobs = []
         for job in ec.classes_of(family):
-            count = sum(1 for j, _r, _g in owned if j == job)
-            best = None
-            for rarity in reversed(_RARITY_KEYS):  # 높은 종부터
-                if any(j == job and r == rarity for j, r, _g in owned):
-                    best = rarity
-                    break
+            entries = by_job.get(job, [])
+            best = max(entries, key=cls._art_rank) if entries else None
             jobs.append(
                 {
                     "job": job,
                     "label": ec.class_label(job),
-                    "owned": count,
+                    "owned": len(entries),
                     "total": per_job,
-                    "best_rarity": best,
+                    "best_rarity": best[1] if best else None,
+                    "best_growth": best[2] if best else None,
+                    "art_stem": ec.art_stem(*best) if best else None,
+                    "by_rarity": {
+                        rarity: sum(1 for _, r, _ in entries if r == rarity)
+                        for rarity in RARITY_ART
+                    },
+                    "variants": [
+                        {
+                            "rarity": rarity,
+                            "growth": growth,
+                            "art_stem": ec.art_stem(job, rarity, growth),
+                        }
+                        for _, rarity, growth in sorted(
+                            entries, key=cls._art_rank, reverse=True
+                        )
+                    ],
                 }
             )
         return {"family": family, "jobs": jobs}

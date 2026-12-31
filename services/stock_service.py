@@ -227,6 +227,28 @@ class KISAPIClient:
     _access_token = None
     _token_expires_at = None
     _token_lock = threading.Lock()  # 토큰 중복 발급 방지
+    _rank_demand_lock = threading.Lock()
+    _rank_demand_at: Optional[float] = None
+
+    @classmethod
+    def clear_rank_demand(cls) -> None:
+        with cls._rank_demand_lock:
+            cls._rank_demand_at = None
+
+    @classmethod
+    def _record_rank_demand(cls) -> None:
+        with cls._rank_demand_lock:
+            cls._rank_demand_at = time.monotonic()
+
+    @classmethod
+    def has_recent_rank_demand(cls) -> bool:
+        # 실제 유저 요청 이후 캐시 한 주기 동안만 배경 HTTP 갱신 허용.
+        # 배경 자체의 조회가 수요를 갱신하면 무료 서버가 계속 깨어 있게 된다.
+        with cls._rank_demand_lock:
+            return (
+                cls._rank_demand_at is not None
+                and time.monotonic() - cls._rank_demand_at < KISConfig.RANK_CACHE_TTL
+            )
 
     # DB에 토큰을 남길 때 쓰는 발급처 식별자
     TOKEN_PROVIDER = "kis"
@@ -349,11 +371,24 @@ class KISAPIClient:
 
         # 병렬 배치 조회 중 여러 스레드가 동시에 만료를 감지해도
         # 토큰 발급 요청은 한 번만 나가도록 락으로 직렬화
-        with cls._token_lock:
+        # 기동 워밍업은 긴 TOKEN_TIMEOUT을 쓸 수 있다. 그 락을 스킬
+        # 요청이 무제한 대기하면 HTTP timeout을 줄여도 카카오 SLA가 깨진다.
+        remaining = budget.remaining()
+        if remaining is None:
+            cls._token_lock.acquire()
+        elif not cls._token_lock.acquire(
+            timeout=max(0.0, remaining - SkillConfig.MIN_CALL_BUDGET)
+        ):
+            return cls._cached_token()
+
+        try:
             # 락 대기 중 다른 스레드가 이미 발급했으면 재사용
             cached = cls._cached_token()
             if cached:
                 return cached
+
+            if budget.exhausted(SkillConfig.MIN_CALL_BUDGET):
+                return None
 
             # 재기동 직후라면 메모리만 비었을 뿐 DB에 유효한 토큰이 남아 있다.
             # HTTP 발급보다 먼저 확인해 불필요한 재발급을 막는다.
@@ -412,6 +447,9 @@ class KISAPIClient:
                     logger.info("KIS API 토큰 발급 성공")
                     return cls._access_token
 
+            except ConcurrencyLimitError:
+                logger.warning("KIS 동시 호출 상한 - 토큰 발급 스킵")
+                return None
             except CircuitOpenError:
                 logger.warning("KIS API 서킷 브레이커 열림 - 토큰 발급 스킵")
                 return None
@@ -421,6 +459,8 @@ class KISAPIClient:
             except RequestException as e:
                 logger.error(f"KIS 토큰 발급 네트워크 에러: {e}")
                 return None
+        finally:
+            cls._token_lock.release()
 
     @classmethod
     def _get_headers(cls, tr_id: str) -> Optional[Dict]:
@@ -582,6 +622,9 @@ class KISAPIClient:
         label = "거래대금" if blng_cls_code == "3" else "거래량"
         cache_key = f"volume:{market}:{blng_cls_code}"
 
+        if KISConfig.REFRESH_INTERVAL > 0 and budget.current_deadline() is not None:
+            cls._record_rank_demand()
+
         cached = _rank_cache.get_fresh(cache_key)
         if cached is not None:
             return cached
@@ -665,6 +708,8 @@ class KISAPIClient:
                     )
                     return fallback()
 
+                # 조회에 성공한 실제 시각. 시장 체결 시각이라는 뜻은 아니다.
+                received_at = datetime.now(timezone.utc).isoformat()
                 results = []
                 for item in data.get("output", [])[: cls.VOLUME_RANK_FETCH_SIZE]:
                     try:
@@ -677,6 +722,7 @@ class KISAPIClient:
                                 "change": float(item.get("prdy_ctrt", 0) or 0),
                                 "volume": int(item.get("acml_vol", 0) or 0),
                                 "trading_value": int(item.get("acml_tr_pbmn", 0) or 0),
+                                "_rank_received_at": received_at,
                             }
                         )
                     except (ValueError, TypeError, KeyError):
@@ -1152,28 +1198,33 @@ class StockService:
     # 핸들러는 전부 KOSPI("J")를 쓰고, 급등·급락은 거래량 순위를 재정렬해
     # 만들므로 실제로 필요한 건 두 가지뿐이다.
     _WARM_RANK_KEYS = (("J", "0"), ("J", "3"))
+    _rank_refresh_lock = threading.Lock()
 
     @classmethod
-    def refresh_rankings(cls) -> int:
-        """순위 캐시를 배경에서 미리 채운다. 성공한 조합 수를 돌려준다.
+    def refresh_rankings(cls, stop: Optional[threading.Event] = None) -> int:
+        """순위 캐시를 배경에서 채운다. 성공한 조합 수를 돌려준다.
 
-        요청 경로에서 KIS를 부르면 3.5초 예산에 묶여, KIS가 3초 걸리는
-        시간대에는 통째로 실패한다. 여기는 카카오 SLA가 없으므로 넉넉한
-        상한을 줄 수 있고, 유저는 항상 메모리에서 읽는다.
-
-        예외를 밖으로 내보내지 않는다. 갱신 실패가 배경 루프를 멈추면
-        그 뒤로는 영영 낡은 데이터만 남는다.
+        종료 신호 이후 다음 조합을 호출하지 않는다. 이미 시작된 HTTP는
+        강제 중단할 수 없으므로 single-flight 락으로 다른 갱신과 겹치지
+        않게 한다. 유저의 요청 경로는 캐시만 조회한다.
         """
-        ok = 0
-        for market, blng in cls._WARM_RANK_KEYS:
-            try:
-                if KISAPIClient.get_volume_rank(
-                    market, blng, timeout_cap=KISConfig.REFRESH_TIMEOUT
-                ):
-                    ok += 1
-            except Exception as e:  # noqa: BLE001 - 루프를 죽이지 않는다
-                logger.warning(f"순위 배경 갱신 실패 ({market}/{blng}): {e}")
-        return ok
+        if not cls._rank_refresh_lock.acquire(blocking=False):
+            return 0
+        try:
+            ok = 0
+            for market, blng in cls._WARM_RANK_KEYS:
+                if stop is not None and stop.is_set():
+                    break
+                try:
+                    if KISAPIClient.get_volume_rank(
+                        market, blng, timeout_cap=KISConfig.REFRESH_TIMEOUT
+                    ):
+                        ok += 1
+                except Exception as e:  # noqa: BLE001 - 루프를 죽이지 않는다
+                    logger.warning(f"순위 배경 갱신 실패 ({market}/{blng}): {e}")
+            return ok
+        finally:
+            cls._rank_refresh_lock.release()
 
     @classmethod
     def get_top_volume(cls, market: str = "KOSPI", limit: int = 10) -> List[Dict]:

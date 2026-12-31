@@ -3,13 +3,15 @@
 - 복권, 시장예측(역사 퀴즈), 업다운(멀티라운드), 각성(투자 감각 각성)
 """
 
+from pathlib import Path
 from typing import Dict, List, Optional
+from urllib.parse import urlsplit
 
 from services import GameService
 from services.collection_service import CollectionService
 from services.enhance_service import EnhanceService
 import enhance_classes as ec
-from enhance_art import FAMILIES, RARITY_ART
+from enhance_art import CLASS_ART, FAMILIES, RARITY_ART
 from enhance_config import EnhanceConfig
 from game_config import GameConfig
 from settings import AssetConfig
@@ -841,7 +843,34 @@ class GameHandlerMixin(BaseHandlerMixin):
             ]
         )
 
-        return KakaoResponse.text_with_buttons(msg, buttons)
+        # 현재 외형도 결과 화면처럼 이미지로 보여준다. 텍스트 폴백은
+        # 동일한 명령과 수치, 버튼을 보존한다.
+        image_url = self._available_art_url(result.get("art_stem"))
+        if image_url:
+            title = f"Lv.{level}/{EnhanceConfig.MAX_LEVEL} · {result['job_label'] or title_name}"
+            lines = []
+            if result.get("job_label"):
+                lines.append(f"{result['rarity_label']} · {result['growth_name']}")
+                if result.get("rarity_bonus"):
+                    lines.append(f"랭킹 수익률 +{result['rarity_bonus']:g}%")
+            else:
+                lines.append(f"Lv.{EnhanceConfig.CLASS_LEVEL_THRESHOLD} 직군 배정")
+            lines.append(f"출석 +{att_bonus}%  ·  보물상자 +{lot_bonus}%")
+            if result.get("max_reached"):
+                lines.append("만렙 달성")
+            else:
+                lines.append(f"다음 각성 {result['next_cost']:,}원")
+                if not can_afford:
+                    lines.append(f"골드 부족 · 보유 {result['cash']:,}원")
+            return KakaoResponse.basic_card(
+                title,
+                "\n".join(lines),
+                image_url,
+                buttons,
+                button_cap=self.button_cap,
+                image_size=AssetConfig.image_size(),
+            )
+        return KakaoResponse.text_with_buttons(msg, buttons, button_cap=self.button_cap)
 
     def _do_enhance(self) -> Dict:
         """실제 각성 실행.
@@ -1025,8 +1054,7 @@ class GameHandlerMixin(BaseHandlerMixin):
         잘린다. PUBLIC_BASE_URL이 없거나 직군이 아직 없는 저레벨이면 이미지가
         없으므로 텍스트로 물러선다. 여기서 예외를 던지면 각성 자체가 실패한다.
         """
-        stem = result.get("art_stem")
-        image_url = AssetConfig.image_url(stem) if stem else ""
+        image_url = self._available_art_url(result.get("art_stem"))
         if not image_url:
             return KakaoResponse.text_with_buttons(
                 msg, buttons, button_cap=self.button_cap
@@ -1161,90 +1189,306 @@ class GameHandlerMixin(BaseHandlerMixin):
     # 도감
     # ==========================================
 
+    @staticmethod
+    def _available_art_url(stem: Optional[str]) -> str:
+        """유효 HTTPS 주소와 로컬 파일이 모두 있을 때만 이미지 노출."""
+        if not stem:
+            return ""
+        # 클래스/종/성장 데이터 또는 고정 UI 스템만 전달한다.
+        # URL을 만드는 데 외부 HTTP 요청은 하지 않는다.
+        try:
+            url = AssetConfig.image_url(stem)
+            parts = urlsplit(url)
+            path = Path(AssetConfig.DIRECTORY) / f"{stem}.{AssetConfig.EXT}"
+            if parts.scheme == "https" and parts.netloc and path.is_file():
+                return url
+        except (OSError, ValueError):
+            pass
+        return ""
+
+    @classmethod
+    def _collection_art_url(cls, stem: Optional[str]) -> str:
+        # 미발견은 실제 직군의 색, 등급, 이미지 경로 대신 공통 UI 실루엣.
+        return (
+            cls._available_art_url(stem)
+            if stem
+            else cls._available_art_url("ui/locked")
+        )
+
+    @staticmethod
+    def _collection_item(
+        title: str, description: str, stem: Optional[str], command: Optional[str] = None
+    ) -> Dict:
+        item = {"title": title, "description": description}
+        image_url = GameHandlerMixin._collection_art_url(stem)
+        if image_url:
+            item["imageUrl"] = image_url
+        if command:
+            item.update(action="message", messageText=command)
+        return item
+
+    @staticmethod
+    def _page_number(word: str, max_pages: int) -> Optional[int]:
+        # 비정상 오버플로우/긴 정수 입력을 파싱하지 않는다.
+        if not word.isascii() or not word.isdecimal() or len(word) > 4:
+            return None
+        page = int(word)
+        return page if 1 <= page <= max_pages else None
+
     def handle_collection(self) -> Dict:
-        """도감 - 인자가 없으면 전체 요약, 있으면 계열 상세"""
+        """도감 → 계열(페이지) → 소장 직군 이미지."""
         parts = self.utterance.split()
-        if len(parts) >= 2:
-            family = self._resolve_family(parts[1])
-            if family:
-                return self._collection_family(family)
-            return KakaoResponse.text_with_buttons(
-                f"'{parts[1]}' 계열을 찾을 수 없습니다.\n\n"
-                + " / ".join(f"{e} {n}" for n, e in FAMILIES.values()),
-                [{"label": "도감", "action": "message", "messageText": "/도감"}],
-            )
-        return self._collection_summary()
+        if len(parts) == 1:
+            return self._collection_summary()
+        if len(parts) == 2 and parts[1].isascii() and parts[1].isdecimal():
+            page = self._page_number(parts[1], (len(FAMILIES) + 3) // 4)
+            if page:
+                return self._collection_summary(page)
+        if len(parts) >= 3 and parts[1] == "직군":
+            if len(parts) == 3:
+                return self._collection_job(parts[2])
+            if len(parts) == 4:
+                return self._collection_job(parts[2], gallery_page=parts[3])
+            if len(parts) == 5:
+                return self._collection_job(parts[2], selected=(parts[3], parts[4]))
+        family = self._resolve_family(parts[1])
+        if family and len(parts) in (2, 3):
+            page_size = KakaoResponse.MAX_LIST_ITEMS
+            pages = max(1, (len(ec.classes_of(family)) + page_size - 1) // page_size)
+            page = 1 if len(parts) == 2 else self._page_number(parts[2], pages)
+            if page:
+                return self._collection_family(family, page)
+        return KakaoResponse.text_with_buttons(
+            "계열 또는 페이지를 찾을 수 없습니다.\n"
+            + " / ".join(f"{e} {n}" for n, e in FAMILIES.values()),
+            [{"label": "도감", "action": "message", "messageText": "/도감"}],
+        )
 
     @staticmethod
     def _resolve_family(word: str) -> Optional[str]:
-        """유저가 친 한글 계열명(또는 영문 키)을 계열 키로"""
-        word = word.strip()
         for key, (name, _emoji) in FAMILIES.items():
-            if word in (key, name):
+            if word.strip() in (key, name):
                 return key
         return None
 
-    def _collection_summary(self) -> Dict:
+    def _collection_summary(self, page: int = 1) -> Dict:
         summary = CollectionService.get_summary(self.db, self.kakao_id)
-        gauge = self._make_gauge(summary["owned"], summary["total"], length=12)
-
-        lines = []
-        for key, (name, emoji) in FAMILIES.items():
+        page_size = 4
+        pages = (len(FAMILIES) + page_size - 1) // page_size
+        families = list(FAMILIES.items())[(page - 1) * page_size : page * page_size]
+        items = []
+        for key, (name, emoji) in families:
             f = summary["by_family"][key]
-            mark = "✅" if f["owned"] == f["total"] else "　"
-            lines.append(f"{mark}{emoji} {name} {f['owned']}/{f['total']}")
-
-        rarity_line = "  ".join(
-            f"{RARITY_ART[r][1]}{summary['by_rarity'][r]}" for r in RARITY_ART
+            items.append(
+                self._collection_item(
+                    f"{emoji} {name}",
+                    f"{f['owned']}/{f['total']} · {f['jobs_owned']}/{f['jobs_total']}종",
+                    f["art_stem"],
+                    f"/도감 {name}",
+                )
+            )
+        header = (
+            f"📖 도감 {summary['owned']}/{summary['total']} ({summary['percent']:g}%) "
+            f"· 직군 {summary['jobs_owned']}/{summary['jobs_total']} · {page}/{pages}"
         )
-
-        name = self._display_name()
-        msg = f"""📖 {name}의 각성 도감
-
-{gauge} ({summary["percent"]}%)
-🎖️ 직군 {summary["jobs_owned"]}/{summary["jobs_total"]}종
-
-{chr(10).join(lines)}
-
-종별: {rarity_line}
-
-💡 /도감 트레이더 처럼 계열을 붙이면 자세히 볼 수 있어요."""
-
-        # 가장 많이 모은 계열을 바로 눌러볼 수 있게 한다
-        best = max(FAMILIES, key=lambda k: summary["by_family"][k]["owned"])
-        best_name = FAMILIES[best][0]
-        return KakaoResponse.text_with_buttons(
-            msg,
-            [
+        buttons = []
+        if page > 1:
+            buttons.append(
                 {
-                    "label": f"📖 {best_name}"[:14],
+                    "label": "이전 계열",
                     "action": "message",
-                    "messageText": f"/도감 {best_name}",
-                },
-                {"label": "각성", "action": "message", "messageText": "/각성"},
-            ],
-        )
+                    "messageText": f"/도감 {page - 1}",
+                }
+            )
+        if page < pages:
+            buttons.append(
+                {
+                    "label": "다음 계열",
+                    "action": "message",
+                    "messageText": f"/도감 {page + 1}",
+                }
+            )
+        buttons.append({"label": "각성", "action": "message", "messageText": "/각성"})
+        # 일반 도감과 비밀 외형을 연결하되 한 화면 버튼 수는 그대로 유지한다.
+        if len(buttons) < 3:
+            buttons.append(
+                {
+                    "label": "비밀 도감",
+                    "action": "message",
+                    "messageText": "/비밀도감",
+                }
+            )
+        return KakaoResponse.list_card(header, items, buttons)
 
-    def _collection_family(self, family: str) -> Dict:
+    def _collection_family(self, family: str, page: int = 1) -> Dict:
         detail = CollectionService.get_family_detail(self.db, self.kakao_id, family)
         name, emoji = FAMILIES[family]
+        size = KakaoResponse.MAX_LIST_ITEMS
+        pages = max(1, (len(detail["jobs"]) + size - 1) // size)
+        jobs = detail["jobs"][(page - 1) * size : page * size]
 
         items = []
-        for job in detail["jobs"]:
+        for i, job in enumerate(jobs, start=(page - 1) * size + 1):
             if job["owned"] == 0:
-                desc = "미발견"
-                title = "❓ ???"
+                items.append(self._collection_item(f"❓ 미발견 #{i:02}", "0칸", None))
             else:
-                best = job["best_rarity"]
-                best_label = ec.rarity_label(best) if best else ""
-                desc = f"{job['owned']}/{job['total']}칸 · 최고 {best_label}"
-                title = job["label"]
-            items.append({"title": title, "description": desc})
+                items.append(
+                    self._collection_item(
+                        job["label"],
+                        f"{job['owned']}/{job['total']} · {ec.rarity_label(job['best_rarity'])}",
+                        job["art_stem"],
+                        f"/도감 직군 {job['job']}",
+                    )
+                )
+        buttons = [{"label": "전체 도감", "action": "message", "messageText": "/도감"}]
+        if page > 1:
+            buttons.append(
+                {
+                    "label": "이전 직군",
+                    "action": "message",
+                    "messageText": f"/도감 {name} {page - 1}",
+                }
+            )
+        if page < pages:
+            buttons.append(
+                {
+                    "label": "다음 직군",
+                    "action": "message",
+                    "messageText": f"/도감 {name} {page + 1}",
+                }
+            )
+        # 한 계열은 항상 직군이 존재하지만 빈 데이터에도 안전하게 대응.
+        header = f"{emoji} {name} 계열 도감 ({page}/{pages})"
+        if not items:
+            return KakaoResponse.text_card(header, "직군 없음", buttons)
+        return KakaoResponse.list_card(header, items, buttons)
 
-        return KakaoResponse.list_card(
-            f"{emoji} {name} 계열 도감",
-            items,
+    def _collection_job(
+        self,
+        key: str,
+        gallery_page: Optional[str] = None,
+        selected: Optional[tuple] = None,
+    ) -> Dict:
+        """소장한 직군과 각 희귀도/성장 그림만 확대한다."""
+        if key in CLASS_ART:
+            family = CLASS_ART[key][0]
+            detail = CollectionService.get_family_detail(self.db, self.kakao_id, family)
+            job = next(
+                (j for j in detail["jobs"] if j["job"] == key and j["owned"]), None
+            )
+            if job:
+                if gallery_page is not None:
+                    return self._collection_gallery(job, gallery_page)
+                name = FAMILIES[family][0]
+                variant = job["variants"][0]
+                if selected:
+                    rarity, growth = selected
+                    # 문자열 비교로 파싱할 때의 예외/비정상 정수도 피한다.
+                    variant = next(
+                        (
+                            v
+                            for v in job["variants"]
+                            if v["rarity"] == rarity and str(v["growth"]) == growth
+                        ),
+                        None,
+                    )
+                    if variant is None:
+                        return KakaoResponse.text_card(
+                            "🔒 미발견 외형",
+                            "아직 소장하지 않은 외형입니다.",
+                            [
+                                {
+                                    "label": "소장 그림",
+                                    "action": "message",
+                                    "messageText": f"/도감 직군 {key} 1",
+                                }
+                            ],
+                        )
+                body = (
+                    f"{ec.rarity_label(variant['rarity'])} · {ec.GROWTH_STAGES[variant['growth']]}\n"
+                    f"소장 {job['owned']}/{job['total']}칸\n"
+                    + "  ".join(
+                        f"{RARITY_ART[r][1]}{job['by_rarity'][r]}" for r in RARITY_ART
+                    )
+                )
+                buttons = [
+                    {
+                        "label": name,
+                        "action": "message",
+                        "messageText": f"/도감 {name}",
+                    },
+                    {"label": "전체 도감", "action": "message", "messageText": "/도감"},
+                ]
+                if job["owned"] > 1:
+                    buttons.insert(
+                        0,
+                        {
+                            "label": "소장 그림",
+                            "action": "message",
+                            "messageText": f"/도감 직군 {key} 1",
+                        },
+                    )
+                url = self._available_art_url(variant["art_stem"])
+                if url:
+                    return KakaoResponse.basic_card(
+                        job["label"],
+                        body,
+                        url,
+                        buttons,
+                        image_size=AssetConfig.image_size(),
+                    )
+                return KakaoResponse.text_card(job["label"], body, buttons)
+        # 직접 미발견 또는 유효하지 않은 직군 키를 입력해도 정보가 새지 않는다.
+        return KakaoResponse.text_card(
+            "🔒 미발견 직군",
+            "각성으로 직군을 발견하세요.",
             [{"label": "전체 도감", "action": "message", "messageText": "/도감"}],
+        )
+
+    def _collection_gallery(self, job: Dict, page_word: str) -> Dict:
+        variants = job["variants"]
+        size = KakaoResponse.MAX_LIST_ITEMS
+        pages = (len(variants) + size - 1) // size
+        page = self._page_number(page_word, pages)
+        back = {
+            "label": "직군 도감",
+            "action": "message",
+            "messageText": f"/도감 직군 {job['job']}",
+        }
+        if page is None:
+            return KakaoResponse.text_card(
+                "소장 그림", "페이지를 찾을 수 없습니다.", [back]
+            )
+        items = [
+            self._collection_item(
+                ec.rarity_label(v["rarity"]),
+                ec.GROWTH_STAGES[v["growth"]],
+                v["art_stem"],
+                f"/도감 직군 {job['job']} {v['rarity']} {v['growth']}",
+            )
+            for v in variants[(page - 1) * size : page * size]
+        ]
+        buttons = [back]
+        if page > 1:
+            buttons.append(
+                {
+                    "label": "이전 그림",
+                    "action": "message",
+                    "messageText": f"/도감 직군 {job['job']} {page - 1}",
+                }
+            )
+        if page < pages:
+            buttons.append(
+                {
+                    "label": "다음 그림",
+                    "action": "message",
+                    "messageText": f"/도감 직군 {job['job']} {page + 1}",
+                }
+            )
+        return KakaoResponse.list_card(
+            f"{job['label']} 소장 {job['owned']}/{job['total']} ({page}/{pages})",
+            items,
+            buttons,
         )
 
     @staticmethod

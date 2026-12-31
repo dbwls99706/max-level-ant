@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from enhance_art import all_combinations, image_stem, novice_combinations
 from settings import AssetConfig
+from services.dungeon_service import RELICS
 
 ART_DIR = Path(AssetConfig.DIRECTORY)
 
@@ -25,7 +26,7 @@ class TestImageFiles:
         return [
             image_stem(*combo)
             for combo in (*novice_combinations(), *all_combinations())
-        ]
+        ] + [f"secret_{key}" for key in RELICS]
 
     def test_every_combination_has_an_image(self):
         """조합 전부에 파일이 있어야 한다.
@@ -106,6 +107,19 @@ class TestArtRoute:
         assert resp.status_code == 200
         assert resp.headers["content-type"] == "image/webp"
         assert resp.content[:4] == b"RIFF", "WebP 파일이 아니다"
+
+    @pytest.mark.parametrize("key", list(RELICS))
+    def test_secret_portraits_are_real_card_assets(self, client, key):
+        from PIL import Image
+        from io import BytesIO
+
+        resp = client.get(f"/art/secret_{key}.{AssetConfig.EXT}")
+        assert resp.status_code == 200
+        assert resp.headers["content-type"] == "image/webp"
+        assert resp.content[:4] == b"RIFF"
+        with Image.open(BytesIO(resp.content)) as im:
+            assert im.size == AssetConfig.image_size()
+            im.verify()
 
     def test_sets_long_cache_header(self, client):
         """무료 인스턴스가 이미지 재전송에 시간을 쓰지 않도록"""
