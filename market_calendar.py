@@ -37,6 +37,21 @@ _REGULAR_CLOSE = 15 * 60 + 30  # 15:30
 _AFTER_HOURS_OPEN = 15 * 60 + 40  # 15:40
 _AFTER_HOURS_CLOSE = 18 * 60  # 18:00
 
+# KRX 2026-12-17 공지: 2027-01-04 장 시작 1시간 순연, 종료시각 유지.
+# https://kind.krx.co.kr/external/2026/12/17/000119/20261216003059/99303.htm
+_OPEN_TIME_OVERRIDES = {
+    date(2027, 1, 4): (9 * 60 + 30, 10 * 60),
+}
+
+
+def _opening_times(day: date) -> tuple[int, int]:
+    return _OPEN_TIME_OVERRIDES.get(day, (_PRE_MARKET_OPEN, _REGULAR_OPEN))
+
+
+def _format_minutes(minutes: int) -> str:
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
 # 거래 가능한 장 상태 (매수/매도 허용)
 TRADING_STATUSES = frozenset(
     {MarketStatus.PRE_MARKET, MarketStatus.REGULAR, MarketStatus.AFTER_HOURS}
@@ -114,6 +129,32 @@ PUBLIC_HOLIDAYS = {
     date(2026, 10, 5),  # 대체공휴일
     date(2026, 10, 9),  # 한글날
     date(2026, 12, 25),  # 성탄절
+    # 2027년: 우주항공청 공고 제2026-0078호(2026-06-29) 월력요항.
+    # https://www.kasa.go.kr/bbs/BBSMSTR_000000000018/B000000003234Li6nD2.do
+    date(2027, 1, 1),  # 신정
+    date(2027, 2, 6),  # 설날 연휴
+    date(2027, 2, 7),  # 설날
+    date(2027, 2, 8),  # 설날 연휴
+    date(2027, 2, 9),  # 대체공휴일
+    date(2027, 3, 1),  # 삼일절
+    date(2027, 5, 1),  # 노동절
+    date(2027, 5, 3),  # 대체공휴일
+    date(2027, 5, 5),  # 어린이날
+    date(2027, 5, 13),  # 부처님오신날
+    date(2027, 6, 6),  # 현충일
+    date(2027, 7, 17),  # 제헌절
+    date(2027, 7, 19),  # 대체공휴일
+    date(2027, 8, 15),  # 광복절
+    date(2027, 8, 16),  # 대체공휴일
+    date(2027, 9, 14),  # 추석 연휴
+    date(2027, 9, 15),  # 추석
+    date(2027, 9, 16),  # 추석 연휴
+    date(2027, 10, 3),  # 개천절
+    date(2027, 10, 4),  # 대체공휴일
+    date(2027, 10, 9),  # 한글날
+    date(2027, 10, 11),  # 대체공휴일
+    date(2027, 12, 25),  # 성탄절
+    date(2027, 12, 27),  # 대체공휴일
 }
 
 # 공휴일 데이터가 커버하는 연도
@@ -202,8 +243,10 @@ def get_market_status() -> str:
     - REGULAR: 정규장 (09:00~15:30)
     - AFTER_HOURS: 시간외 거래 (15:40~18:00)
     """
-    now = now_kst()
+    return _get_market_status_at(now_kst())
 
+
+def _get_market_status_at(now: datetime) -> str:
     # 주말 체크
     if now.weekday() >= 5:
         return MarketStatus.CLOSED
@@ -214,9 +257,10 @@ def get_market_status() -> str:
 
     minutes = now.hour * 60 + now.minute
 
-    if minutes < _PRE_MARKET_OPEN:
+    pre_market_open, regular_open = _opening_times(now.date())
+    if minutes < pre_market_open:
         return MarketStatus.CLOSED
-    if minutes < _REGULAR_OPEN:
+    if minutes < regular_open:
         return MarketStatus.PRE_MARKET
     if minutes < _REGULAR_CLOSE:
         return MarketStatus.REGULAR
@@ -244,21 +288,26 @@ def is_trading_available() -> bool:
 
 def get_market_status_message() -> str:
     """현재 장 상태 메시지"""
-    status = get_market_status()
+    now = now_kst()
+    status = _get_market_status_at(now)
+    pre_market_open, regular_open = _opening_times(now.date())
+    pre_str = _format_minutes(pre_market_open)
+    regular_str = _format_minutes(regular_open)
 
     if status == MarketStatus.PRE_MARKET:
-        return "🟡 동시호가 (08:30~09:00)"
+        return f"🟡 동시호가 ({pre_str}~{regular_str})"
     if status == MarketStatus.REGULAR:
-        return "🟢 정규장 (09:00~15:30)"
+        return f"🟢 정규장 ({regular_str}~15:30)"
     if status == MarketStatus.AFTER_HOURS:
         return "🟠 시간외 거래 (15:40~18:00)"
 
-    now = now_kst()
     if now.weekday() >= 5:
         return "🔴 휴장 (주말)"
     if is_holiday(now.date()):
         return "🔴 휴장 (공휴일)"
-    if now.hour * 60 + now.minute < _PRE_MARKET_OPEN:
+    if now.hour * 60 + now.minute < pre_market_open:
+        if now.date() in _OPEN_TIME_OVERRIDES:
+            return f"🔴 휴장 (장 시작 전, 동시호가 {pre_str} / 정규장 {regular_str})"
         return "🔴 휴장 (장 시작 전)"
     return "🔴 휴장 (장 마감)"
 

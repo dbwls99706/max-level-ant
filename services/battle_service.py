@@ -63,7 +63,7 @@ class BattleService:
         return error_response(
             ErrorCode.MARKET_CLOSED,
             f"⚔️ 배틀은 정규장 시간에만 가능해요!\n\n{status_msg}\n\n"
-            f"⏰ 배틀 가능 시간:\n• 평일 09:00~15:30\n\n"
+            f"⏰ 통상 배틀 가능 시간 (임시 변경일 제외):\n• 평일 09:00~15:30\n\n"
             f"📈 장 마감 후에는 예측게임을 즐겨보세요!",
         )
 
